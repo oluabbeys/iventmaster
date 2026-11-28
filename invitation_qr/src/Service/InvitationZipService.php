@@ -79,7 +79,7 @@ class InvitationZipService {
       }
 
       // Name each file inside the ZIP after the guest for easy identification.
-      $name      = $data['name'] ?? 'guest';
+      $name      = (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'guest');
       $phone     = $data['phone_number'] ?? $submission->id();
       $safeName  = preg_replace('/[^A-Za-z0-9_\-]/', '_', $name);
       $safePhone = preg_replace('/[^0-9]/', '', $phone);
@@ -125,7 +125,7 @@ class InvitationZipService {
       $realPath = \Drupal::service('file_system')->realpath($file->getFileUri());
       if (!$realPath || !file_exists($realPath)) continue;
 
-      $name  = preg_replace('/[^A-Za-z0-9_\-]/', '_', $data['name'] ?? 'guest');
+      $name  = preg_replace('/[^A-Za-z0-9_\-]/', '_', (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'guest'));
       $phone = preg_replace('/[^0-9]/', '', $data['phone_number'] ?? $submission->id());
       $files[] = ['path' => $realPath, 'name' => "access_{$name}_{$phone}.png"];
     }

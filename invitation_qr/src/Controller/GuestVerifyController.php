@@ -62,7 +62,7 @@ class GuestVerifyController extends ControllerBase {
         $canViewPii = $canCheckin;
 
         $guest = [
-          'name'       => $data['name'] ?? '',
+          'name'       => \Drupal\invitation_qr\Service\InvitationQrService::guestName($data),
           'email'      => $canViewPii ? ($data['email'] ?? '') : '',
           'phone'      => $canViewPii ? ($data['phone_number'] ?? '') : '',
           'pii_masked' => !$canViewPii,
@@ -74,11 +74,10 @@ class GuestVerifyController extends ControllerBase {
         $node = $this->qrService->findParentNode($submission);
         if ($node) {
           $zoomField = \Drupal::config('invitation_qr.settings')->get('zoom_link_field') ?: 'field_zoom_link';
-          $rawDate = $this->qrService->getNodeFieldValue($node, 'field_event_date');
           $event = [
             'title'     => $node->label(),
-            'date'      => $this->qrService->formatEventDate($rawDate),
-            'venue'     => $this->qrService->getNodeFieldValue($node, 'field_event_venue'),
+            'date'      => $this->qrService->eventDateDisplay($node),
+            'venue'     => $this->qrService->eventVenueDisplay($node),
             'time'      => $this->qrService->getNodeFieldValue($node, 'field_event_time'),
             'zoom_link' => $this->qrService->getNodeFieldValue($node, $zoomField),
             // The link's own label from the node's Link field (e.g.
@@ -145,7 +144,7 @@ class GuestVerifyController extends ControllerBase {
     return new JsonResponse([
       'success'      => TRUE,
       'message'      => 'Checked in successfully.',
-      'name'         => $data['name'] ?? '',
+      'name'         => \Drupal\invitation_qr\Service\InvitationQrService::guestName($data),
       'checkin_time' => \Drupal::service('date.formatter')->format(\Drupal::time()->getCurrentTime(), 'medium'),
     ]);
   }

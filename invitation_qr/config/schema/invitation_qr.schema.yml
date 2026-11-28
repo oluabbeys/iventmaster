@@ -8,6 +8,9 @@ invitation_qr.settings:
     node_type:
       type: string
       label: 'Invitation Content Type'
+    extra_node_types:
+      type: string
+      label: 'Other managed content types (comma-separated)'
     invitation_card_field:
       type: string
       label: 'Invitation Card Image Field on Node'

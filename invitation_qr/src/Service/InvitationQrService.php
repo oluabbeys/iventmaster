@@ -68,8 +68,10 @@ class InvitationQrService {
   }
 
   public function queueAllForNode(int $nodeId): int {
-    $config    = $this->configFactory->get('invitation_qr.settings');
-    $webformId = $config->get('webform_id');
+    $node      = $this->entityTypeManager->getStorage('node')->load($nodeId);
+    $webformId = $node
+      ? $this->webformIdForNode($node)
+      : $this->configFactory->get('invitation_qr.settings')->get('webform_id');
 
     $sids = $this->entityTypeManager->getStorage('webform_submission')
       ->getQuery()
@@ -181,11 +183,11 @@ class InvitationQrService {
     if (!$alreadySent && $hasInvCardImg) {
       $invCardFile = $node->get($invCardField)->entity;
       if ($invCardFile) {
-        if ($config->get('name_enabled') && !empty($data['name'] ?? '')) {
+        if ($config->get('name_enabled') && !empty(self::guestName($data))) {
           // Name overlay wanted — stamp the guest's name onto the card.
           $stampedInvData = $this->stampInvitationCard(
             $invCardFile->getFileUri(),
-            $data['name'] ?? '',
+            self::guestName($data),
             $config
           );
 
@@ -241,7 +243,7 @@ class InvitationQrService {
           $dataWithSid = array_merge($data, ['sid' => $submission->id()]);
           $sent = $this->sendInvitationCard(
             $phone,
-            $data['name'] ?? '',
+            self::guestName($data),
             $invCardUrl,
             $node,
             $config,
@@ -604,6 +606,111 @@ class InvitationQrService {
     return [hexdec(substr($hex, 0, 2)), hexdec(substr($hex, 2, 2)), hexdec(substr($hex, 4, 2))];
   }
 
+  // ── Guest name, content types, per-node webforms, event date/venue ───────
+
+  /**
+   * The guest's name from submission data. Event webforms use the key
+   * `custom_name`; the invitation webform uses `name` — read whichever is
+   * filled, so every webform works without configuration. Composite
+   * (first/last…) values are joined with spaces.
+   */
+  public static function guestName(array $data): string {
+    foreach (['custom_name', 'name'] as $key) {
+      if (!isset($data[$key])) continue;
+      $v = $data[$key];
+      if (is_array($v)) {
+        $v = implode(' ', array_filter(array_map(fn($p) => is_scalar($p) ? (string) $p : '', $v), 'strlen'));
+      }
+      $v = trim(preg_replace('/\s+/u', ' ', (string) $v));
+      if ($v !== '') return $v;
+    }
+    return '';
+  }
+
+  /**
+   * Content types the module manages: the configured invitation type plus
+   * the extra types (default "event").
+   *
+   * @return string[]
+   */
+  public function managedNodeTypes(): array {
+    $config = $this->configFactory->get('invitation_qr.settings');
+    $types  = [$config->get('node_type') ?: 'invitation'];
+    $extra  = $config->get('extra_node_types');
+    $extra  = $extra === NULL ? 'event' : (string) $extra;
+    foreach (preg_split('/[\s,]+/', $extra, -1, PREG_SPLIT_NO_EMPTY) as $t) {
+      $types[] = $t;
+    }
+    return array_values(array_unique($types));
+  }
+
+  /** TRUE for the configured invitation type, FALSE for event-style types. */
+  public function isInvitationType(object $node): bool {
+    $config = $this->configFactory->get('invitation_qr.settings');
+    return $node->bundle() === ($config->get('node_type') ?: 'invitation');
+  }
+
+  /**
+   * The webform holding this node's guests.
+   *
+   * Invitation nodes: the module's configured webform (unchanged).
+   * Event nodes: their own registration webform — the field_webform1
+   * reference first, then the plain-text field_webform_id mirror (same
+   * lookup as the event_registration module), else the configured one.
+   */
+  public function webformIdForNode(object $node): string {
+    $default = (string) ($this->configFactory->get('invitation_qr.settings')->get('webform_id') ?: 'invitation_webform');
+    if ($this->isInvitationType($node)) {
+      return $default;
+    }
+    if ($node->hasField('field_webform1') && !$node->get('field_webform1')->isEmpty()) {
+      $item = $node->get('field_webform1')->first();
+      $id   = (string) ($item->target_id ?? '');
+      if ($id !== '') return $id;
+    }
+    if ($node->hasField('field_webform_id') && !$node->get('field_webform_id')->isEmpty()) {
+      $id = trim((string) $node->get('field_webform_id')->value);
+      if ($id !== '') return $id;
+    }
+    return $default;
+  }
+
+  /**
+   * Whether the module should process this submission: either it's on the
+   * configured invitation webform, or it belongs to a managed event node
+   * whose own webform is this submission's webform.
+   */
+  public function isManagedSubmission(WebformSubmissionInterface $submission): bool {
+    $wid = $submission->getWebform()->id();
+    if ($wid === $this->configFactory->get('invitation_qr.settings')->get('webform_id')) {
+      return TRUE;
+    }
+    $source = $submission->getSourceEntity();
+    return $source
+      && $source->getEntityTypeId() === 'node'
+      && in_array($source->bundle(), $this->managedNodeTypes(), TRUE)
+      && $this->webformIdForNode($source) === $wid;
+  }
+
+  /**
+   * Event date for display. field_event_date is the (end) date; when
+   * field_event_start is also set and different, show "start – end".
+   */
+  public function eventDateDisplay(object $node): string {
+    $end   = $this->formatEventDate($this->getNodeFieldValue($node, 'field_event_date'));
+    $start = $this->formatEventDate($this->getNodeFieldValue($node, 'field_event_start'));
+    if ($start !== '' && $end !== '' && $start !== $end) {
+      return $start . ' – ' . $end;
+    }
+    return $end !== '' ? $end : $start;
+  }
+
+  /** Venue for display: field_event_venue, else field_event_address. */
+  public function eventVenueDisplay(object $node): string {
+    $venue = $this->getNodeFieldValue($node, 'field_event_venue');
+    return $venue !== '' ? $venue : $this->getNodeFieldValue($node, 'field_event_address');
+  }
+
   // ── Per-event settings (download-only mode + access-card name) ────────────
   //
   // Stored in State, one entry per Invitation node, so no node fields or
@@ -629,7 +736,8 @@ class InvitationQrService {
       // ("Dr Dasfwang" / "Data"); 'balanced' = space nearest the middle.
       // A "|" typed in the name always wins.
       'split_mode'          => 'surname',
-      'line1_field'         => 'name',
+      // '' = the guest name (custom_name, else name).
+      'line1_field'         => '',
       'line2_field'         => '',
       'uppercase'           => FALSE,
       // Line 1 (bold by default).
@@ -660,8 +768,16 @@ class InvitationQrService {
   }
 
   public function getEventSettings(int $nid): array {
+    $defaults = self::eventSettingsDefaults();
+    // Event-type nodes (conference registrations) default to download-only
+    // so registrants are never auto-messaged on WhatsApp unless an admin
+    // explicitly unticks it. Invitation nodes keep the WhatsApp default.
+    $node = $this->entityTypeManager->getStorage('node')->load($nid);
+    if ($node && !$this->isInvitationType($node)) {
+      $defaults['download_only'] = TRUE;
+    }
     $saved = \Drupal::state()->get(self::EVENT_SETTINGS_PREFIX . $nid, []);
-    return array_merge(self::eventSettingsDefaults(), is_array($saved) ? $saved : []);
+    return array_merge($defaults, is_array($saved) ? $saved : []);
   }
 
   public function saveEventSettings(int $nid, array $settings): void {
@@ -700,11 +816,16 @@ class InvitationQrService {
     };
 
     if (($settings['name_source'] ?? 'split') === 'fields') {
-      $lines = [$val((string) $settings['line1_field']), $val((string) $settings['line2_field'])];
+      $f1    = (string) ($settings['line1_field'] ?? '');
+      $lines = [
+        in_array($f1, ['', 'name', 'custom_name'], TRUE) ? self::guestName($data) : $val($f1),
+        $val((string) $settings['line2_field']),
+      ];
     }
     else {
+      $field = (string) ($settings['line1_field'] ?? '');
       $lines = self::splitNameIntoTwoLines(
-        $val((string) ($settings['line1_field'] ?: 'name')),
+        in_array($field, ['', 'name', 'custom_name'], TRUE) ? self::guestName($data) : $val($field),
         (string) ($settings['split_mode'] ?? 'surname')
       );
     }
@@ -861,8 +982,8 @@ class InvitationQrService {
     if ($token === 'groom_father_name') return $this->getNodeFieldValue($node, 'field_groom_father_name');
     if ($token === 'bride_name')        return $this->getNodeFieldValue($node, 'field_bride_name');
     if ($token === 'groom_name')        return $this->getNodeFieldValue($node, 'field_groom_name');
-    if ($token === 'event_date')        return $this->formatEventDate($this->getNodeFieldValue($node, 'field_event_date'));
-    if ($token === 'event_venue')       return $this->getNodeFieldValue($node, 'field_event_venue');
+    if ($token === 'event_date')        return $this->eventDateDisplay($node);
+    if ($token === 'event_venue')       return $this->eventVenueDisplay($node);
     if ($token === 'event_time')        return $this->getNodeFieldValue($node, 'field_event_time');
     if ($token === 'event_title')       return $node->label();
     if ($token === 'zoom_link')         return $this->getNodeFieldValue($node, 'field_zoom_link');
@@ -2169,13 +2290,13 @@ class InvitationQrService {
       $ok = $node
         ? $this->sendInvitationCard(
             $data['phone_number'] ?? '',
-            $data['name'] ?? '',
+            self::guestName($data),
             $cardUrl,
             $node, $config, $dataWithSid
           )
         : $this->sendViaTwilio(
             $data['phone_number'] ?? '',
-            $data['name'] ?? '',
+            self::guestName($data),
             $cardUrl,
             $config
           );
@@ -2238,13 +2359,13 @@ class InvitationQrService {
       $ok = $node
         ? $this->sendAccessCard(
             $data['phone_number'] ?? '',
-            $data['name'] ?? '',
+            self::guestName($data),
             $this->getAbsoluteFileUrl($file->getFileUri()),
             $node, $config, $dataWithSid
           )
         : $this->sendViaTwilio(
             $data['phone_number'] ?? '',
-            $data['name'] ?? '',
+            self::guestName($data),
             $this->getAbsoluteFileUrl($file->getFileUri()),
             $config
           );
@@ -2590,8 +2711,10 @@ class InvitationQrService {
   }
 
   public function getSubmissionsForNode(int $nodeId): array {
-    $config    = $this->configFactory->get('invitation_qr.settings');
-    $webformId = $config->get('webform_id');
+    $node      = $this->entityTypeManager->getStorage('node')->load($nodeId);
+    $webformId = $node
+      ? $this->webformIdForNode($node)
+      : $this->configFactory->get('invitation_qr.settings')->get('webform_id');
 
     $sids = $this->entityTypeManager->getStorage('webform_submission')
       ->getQuery()

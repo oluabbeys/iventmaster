@@ -33,6 +33,11 @@ class InvitationQrSettingsForm extends ConfigFormBase {
       '#type' => 'textfield', '#title' => $this->t('Content Type'),
       '#default_value' => $c->get('node_type'), '#required' => TRUE,
     ];
+    $form['mapping']['extra_node_types'] = [
+      '#type' => 'textfield', '#title' => $this->t('Other managed content types'),
+      '#default_value' => $c->get('extra_node_types') ?? 'event',
+      '#description' => $this->t('Comma-separated machine names, e.g. <em>event</em>. Each node of these types uses its own registration webform (field_webform1 or field_webform_id), shows in All Events, and defaults to Download only (no WhatsApp).'),
+    ];
     $form['mapping']['invitation_card_field'] = [
       '#type' => 'textfield', '#title' => $this->t('Invitation Card Field (on node)'),
       '#default_value' => $c->get('invitation_card_field') ?: 'field_invitation_card', '#required' => TRUE,
@@ -269,6 +274,7 @@ class InvitationQrSettingsForm extends ConfigFormBase {
 
     $c->set('webform_id',              $form_state->getValue('webform_id'))
       ->set('node_type',               $form_state->getValue('node_type'))
+      ->set('extra_node_types',        trim((string) $form_state->getValue('extra_node_types')))
       ->set('invitation_card_field',   $form_state->getValue('invitation_card_field'))
       ->set('access_card_field',       $form_state->getValue('access_card_field'))
       ->set('zoom_link_field',         $form_state->getValue('zoom_link_field'))

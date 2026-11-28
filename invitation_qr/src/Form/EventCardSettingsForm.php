@@ -66,7 +66,8 @@ class EventCardSettingsForm extends FormBase {
     ];
 
     $visible = ['visible' => [':input[name="access_name_enabled"]' => ['checked' => TRUE]]];
-    $fieldOptions = $this->webformFieldOptions((string) $config->get('webform_id'));
+    // Fields of THIS node's webform (event nodes have their own).
+    $fieldOptions = $this->webformFieldOptions($this->qrService->webformIdForNode($node));
 
     $form['name']['wrap'] = ['#type' => 'container', '#states' => $visible];
     $w = &$form['name']['wrap'];
@@ -91,7 +92,7 @@ class EventCardSettingsForm extends FormBase {
       '#description'   => $this->t('Either way, typing a "|" in the name (e.g. "Prof Ngozi | Okonjo-Iweala") splits exactly there.'),
       '#states' => ['visible' => [':input[name="name_source"]' => ['value' => 'split']]],
     ];
-    $w['line1_field'] = $this->fieldElement($this->t('Line 1 field (or the field to split)'), $s['line1_field'] ?: 'name', $fieldOptions, TRUE);
+    $w['line1_field'] = $this->fieldElement($this->t('Line 1 field (or the field to split)'), (string) $s['line1_field'], $fieldOptions, TRUE);
     $w['line2_field'] = $this->fieldElement($this->t('Line 2 field'), $s['line2_field'], $fieldOptions, FALSE)
       + ['#states' => ['visible' => [':input[name="name_source"]' => ['value' => 'fields']]]];
     $w['uppercase'] = [
@@ -272,17 +273,29 @@ class EventCardSettingsForm extends FormBase {
   }
 
   protected function fieldElement($title, string $default, array $options, bool $required): array {
+    // Line 1 / split source: '' means "the guest name" — custom_name on
+    // event webforms, name on the invitation webform.
+    if ($required) {
+      if ($default === 'name' || $default === 'custom_name') {
+        $default = '';
+      }
+      unset($options['name'], $options['custom_name']);
+      $options = ['' => (string) $this->t('Guest name (custom_name, else name)')] + $options;
+    }
     if (!empty($options)) {
       if ($default !== '' && !isset($options[$default])) {
         $options[$default] = $default . ' ' . $this->t('(not on webform)');
       }
-      return [
+      $el = [
         '#type'          => 'select',
         '#title'         => $title,
         '#options'       => $options,
-        '#empty_option'  => $this->t('— None —'),
         '#default_value' => $default,
       ];
+      if (!$required) {
+        $el['#empty_option'] = $this->t('— None —');
+      }
+      return $el;
     }
     return [
       '#type'          => 'textfield',

@@ -48,7 +48,7 @@ class AccessCardPreviewController extends ControllerBase {
     $subs = $this->qrService->getSubmissionsForNode((int) $node->id());
     foreach ($subs as $sub) {
       $d = $sub->getData();
-      if (!empty($d['name'])) { $data = $d; break; }
+      if (\Drupal\invitation_qr\Service\InvitationQrService::guestName($d) !== '') { $data = $d; break; }
     }
 
     $nid = (int) $node->id();

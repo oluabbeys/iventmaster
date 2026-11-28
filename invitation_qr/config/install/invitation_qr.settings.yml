@@ -1,5 +1,6 @@
 webform_id: invitation_webform
 node_type: invitation
+extra_node_types: event
 invitation_card_field: field_invitation_card
 access_card_field: field_access_card
 qr_position: bottom-right

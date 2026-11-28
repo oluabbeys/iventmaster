@@ -43,12 +43,12 @@ class SubmissionsListController extends ControllerBase {
 
   public function allEvents(Request $request): array {
     $config   = $this->config('invitation_qr.settings');
-    $nodeType = $config->get('node_type') ?: 'invitation';
-    $search   = trim($request->query->get('search', ''));
+    $nodeTypes = $this->qrService->managedNodeTypes();
+    $search    = trim($request->query->get('search', ''));
 
     $query = $this->entityTypeManager()->getStorage('node')
       ->getQuery()
-      ->condition('type', $nodeType)
+      ->condition('type', $nodeTypes, 'IN')
       ->condition('status', 1)
       ->sort('created', 'DESC')
       ->accessCheck(TRUE);
@@ -504,15 +504,8 @@ class SubmissionsListController extends ControllerBase {
     }
 
     // Get checkin count with a single DB query — much faster than per-row isCheckedIn().
-    $sids = array_keys(iterator_to_array(
-      $this->entityTypeManager()->getStorage('webform_submission')
-        ->getQuery()
-        ->condition('webform_id', $this->config('invitation_qr.settings')->get('webform_id'))
-        ->condition('entity_type', 'node')
-        ->condition('entity_id', $node->id())
-        ->accessCheck(FALSE)
-        ->execute()
-    ));
+    // Same guest set as the list (this node's own webform).
+    $sids = array_map('intval', array_keys($submissions));
 
     $checkedIn = 0;
     if (!empty($sids)) {
@@ -794,7 +787,7 @@ class SubmissionsListController extends ControllerBase {
       };
 
       if ($search) {
-        $hay = strtolower(($data['name']??'').' '.($data['phone_number']??'').' '.($data['email']??''));
+        $hay = strtolower((\Drupal\invitation_qr\Service\InvitationQrService::guestName($data)).' '.($data['phone_number']??'').' '.($data['email']??''));
         if (strpos($hay, strtolower($search)) === FALSE) continue;
       }
 
@@ -1046,7 +1039,7 @@ class SubmissionsListController extends ControllerBase {
       $row = [
         ['data' => ['#markup' => '<span class="iqr-serial">' . $serialNum++ . '</span>']],
         $checkCell,
-        $data['name']         ?? '—',
+        (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: '—'),
         $data['phone_number'] ?? '—',
         $data['email']        ?? '—',
         $data['guest_token']  ?? '—',
@@ -1099,7 +1092,7 @@ class SubmissionsListController extends ControllerBase {
           ]),
           '#attributes' => [
             'class' => ['button', 'button--small', 'button--danger'],
-            'onclick' => "return confirm('Delete submission for " . addslashes($data['name'] ?? 'this guest') . "? This cannot be undone.');",
+            'onclick' => "return confirm('Delete submission for " . addslashes((\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'this guest')) . "? This cannot be undone.');",
           ],
         ]];
       }
@@ -1405,6 +1398,16 @@ class SubmissionsListController extends ControllerBase {
     ];
 
     foreach ($fieldLabels as $field => $label) {
+      // Date may be a start–end range; venue may come from the address field.
+      if ($field === 'field_event_date' || $field === 'field_event_venue') {
+        $val = $field === 'field_event_date'
+          ? $this->qrService->eventDateDisplay($node)
+          : $this->qrService->eventVenueDisplay($node);
+        if ($val !== '') {
+          $items[] = '<strong>' . $label . ':</strong> ' . htmlspecialchars($val);
+        }
+        continue;
+      }
       if ($node->hasField($field) && !$node->get($field)->isEmpty()) {
         $rawVal = (string) ($node->get($field)->first()->value ?? $node->get($field)->getString());
         // Format date fields as DD-MM-YYYY.
@@ -1483,7 +1486,7 @@ class SubmissionsListController extends ControllerBase {
       if (!$sub) { $skipped++; continue; }
 
       $data = $sub->getData();
-      $name  = $data['name'] ?? 'Guest';
+      $name  = (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'Guest');
       $phone = $data['phone_number'] ?? '';
 
       if (!$phone) { $skipped++; continue; }
@@ -1630,7 +1633,7 @@ class SubmissionsListController extends ControllerBase {
     foreach ($queued as $sid) {
       $sub  = $this->entityTypeManager()->getStorage('webform_submission')->load($sid);
       $data = $sub ? $sub->getData() : [];
-      $name  = $data['name'] ?? 'Guest';
+      $name  = (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'Guest');
       $phone = $data['phone_number'] ?? '';
       $state = $this->qrService->getAccessSendState($sid);
 
@@ -1800,7 +1803,7 @@ class SubmissionsListController extends ControllerBase {
     if (($data['rsvp'] ?? '') === 'no') {
       $this->messenger()->addWarning($this->t(
         '@name has declined the invitation — access card not sent.',
-        ['@name' => $data['name'] ?? 'This guest']
+        ['@name' => (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'This guest')]
       ));
       $node   = $this->qrService->findParentNode($sub);
       $route  = $node ? 'invitation_qr.submissions_list' : 'invitation_qr.all_events';
@@ -1822,7 +1825,7 @@ class SubmissionsListController extends ControllerBase {
       $data = $sub->getData();
       $this->messenger()->addStatus($this->t(
         'Access card sent to @name (@phone).',
-        ['@name' => $data['name'] ?? '', '@phone' => $data['phone_number'] ?? '']
+        ['@name' => \Drupal\invitation_qr\Service\InvitationQrService::guestName($data), '@phone' => $data['phone_number'] ?? '']
       ));
     }
     else {
@@ -1878,7 +1881,7 @@ class SubmissionsListController extends ControllerBase {
       $sub  = $this->entityTypeManager()->getStorage('webform_submission')->load($sid);
       if ($sub) {
         $data    = $sub->getData();
-        $name    = $data['name'] ?? '';
+        $name    = \Drupal\invitation_qr\Service\InvitationQrService::guestName($data);
         $fid     = $data['stamped_card_fid'] ?? NULL;
         $file    = $fid ? $this->entityTypeManager()->getStorage('file')->load($fid) : NULL;
         $cardUrl = $file ? $this->qrService->getAbsoluteFileUrl($file->getFileUri()) : '';
@@ -1902,7 +1905,7 @@ class SubmissionsListController extends ControllerBase {
       if ($normalizedPhone) {
         $sub = $this->qrService->findSubmissionByPhone($normalizedPhone);
         if ($sub) {
-          $name = $name ?: ($sub->getData()['name'] ?? '');
+          $name = $name ?: \Drupal\invitation_qr\Service\InvitationQrService::guestName($sub->getData());
         }
       }
     }
@@ -1976,7 +1979,7 @@ class SubmissionsListController extends ControllerBase {
   protected function invitationOverlayApplies(array $submissionData, bool $nodeHasInvCardImg, $config): bool {
     return $nodeHasInvCardImg
       && (bool) $config->get('name_enabled')
-      && !empty($submissionData['name'] ?? '');
+      && !empty(\Drupal\invitation_qr\Service\InvitationQrService::guestName($submissionData));
   }
 
   /**
@@ -2361,7 +2364,7 @@ class SubmissionsListController extends ControllerBase {
       $data = $sub->getData();
       $this->messenger()->addStatus($this->t(
         'Invitation sent to @name (@phone).',
-        ['@name' => $data['name'] ?? '', '@phone' => $data['phone_number'] ?? '']
+        ['@name' => \Drupal\invitation_qr\Service\InvitationQrService::guestName($data), '@phone' => $data['phone_number'] ?? '']
       ));
     }
     else {
@@ -2411,7 +2414,7 @@ class SubmissionsListController extends ControllerBase {
    */
   protected function rsvpSortValue(array $d, string $key, int $replyCount = 0) {
     switch ($key) {
-      case 'name':         return mb_strtolower((string) ($d['name'] ?? ''));
+      case 'name':         return mb_strtolower((string) (\Drupal\invitation_qr\Service\InvitationQrService::guestName($d)));
       case 'phone':        return (string) ($d['phone_number'] ?? '');
       case 'email':        return mb_strtolower((string) ($d['email'] ?? ''));
       case 'replies':      return $replyCount;
@@ -2487,7 +2490,7 @@ class SubmissionsListController extends ControllerBase {
       $submissions = array_filter($submissions, function ($sub) use ($needle) {
         $d   = $sub->getData();
         $hay = strtolower(
-          ($d['name'] ?? '') . ' ' .
+          (\Drupal\invitation_qr\Service\InvitationQrService::guestName($d)) . ' ' .
           ($d['phone_number'] ?? '') . ' ' .
           ($d['email'] ?? '') . ' ' .
           ($d['last_reply_body'] ?? '')
@@ -2605,7 +2608,7 @@ class SubmissionsListController extends ControllerBase {
 
         $rows[] = [
           $serial,
-          $d['name']  ?? '—',
+          (\Drupal\invitation_qr\Service\InvitationQrService::guestName($d) ?: '—'),
           $phone      ?: '—',
           $d['email'] ?? '—',
           $replyCount,
@@ -2675,7 +2678,7 @@ class SubmissionsListController extends ControllerBase {
    */
   public function replyHistory(NodeInterface $node, WebformSubmissionInterface $submission): array {
     $data    = $submission->getData();
-    $name    = $data['name'] ?? '';
+    $name    = \Drupal\invitation_qr\Service\InvitationQrService::guestName($data);
     $phone   = $data['phone_number'] ?? '';
     $history = $this->qrService->getReplyHistory($submission->id());
 
@@ -2820,7 +2823,7 @@ class SubmissionsListController extends ControllerBase {
       $fid     = $data['stamped_card_fid'] ?? NULL;
       $file    = $fid ? $this->entityTypeManager()->getStorage('file')->load($fid) : NULL;
       $cardUrl = $file ? $this->qrService->getAbsoluteFileUrl($file->getFileUri()) : '';
-      $message = str_replace('@name', $data['name'] ?? '', $template);
+      $message = str_replace('@name', \Drupal\invitation_qr\Service\InvitationQrService::guestName($data), $template);
 
       $tempConfig = new class($config, $message) {
         private $cfg; private $msg;
@@ -2832,7 +2835,7 @@ class SubmissionsListController extends ControllerBase {
 
       $ok = $this->qrService->sendViaTwilio(
         $data['phone_number'] ?? '',
-        $data['name'] ?? '',
+        \Drupal\invitation_qr\Service\InvitationQrService::guestName($data),
         $cardUrl,
         $tempConfig
       );
@@ -2910,7 +2913,7 @@ class SubmissionsListController extends ControllerBase {
     if (!$file) throw new \Symfony\Component\HttpKernel\Exception\NotFoundHttpException();
 
     $realPath = \Drupal::service('file_system')->realpath($file->getFileUri());
-    $name     = preg_replace('/[^A-Za-z0-9_\-]/', '_', $data['name'] ?? 'guest');
+    $name     = preg_replace('/[^A-Za-z0-9_\-]/', '_', (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'guest'));
     $phone    = preg_replace('/[^0-9]/', '', $data['phone_number'] ?? $submission);
 
     $response = new BinaryFileResponse($realPath);
@@ -2939,7 +2942,7 @@ class SubmissionsListController extends ControllerBase {
     if (!$file) throw new \Symfony\Component\HttpKernel\Exception\NotFoundHttpException();
 
     $realPath = \Drupal::service('file_system')->realpath($file->getFileUri());
-    $name     = preg_replace('/[^A-Za-z0-9_\-]/', '_', $data['name'] ?? 'guest');
+    $name     = preg_replace('/[^A-Za-z0-9_\-]/', '_', (\Drupal\invitation_qr\Service\InvitationQrService::guestName($data) ?: 'guest'));
     $phone    = preg_replace('/[^0-9]/', '', $data['phone_number'] ?? $submission);
 
     $response = new BinaryFileResponse($realPath);
@@ -2984,7 +2987,7 @@ class SubmissionsListController extends ControllerBase {
 
       // Apply text search.
       if ($search) {
-        $hay = strtolower(($data['name']??'').' '.($data['phone_number']??'').' '.($data['email']??''));
+        $hay = strtolower((\Drupal\invitation_qr\Service\InvitationQrService::guestName($data)).' '.($data['phone_number']??'').' '.($data['email']??''));
         if (strpos($hay, strtolower($search)) === FALSE) continue;
       }
 
@@ -3036,7 +3039,7 @@ class SubmissionsListController extends ControllerBase {
 
       $csvRows[] = [
         $sid,
-        $data['name']         ?? '',
+        \Drupal\invitation_qr\Service\InvitationQrService::guestName($data),
         $data['phone_number'] ?? '',
         $data['email']        ?? '',
         $data['guest_token']  ?? '',

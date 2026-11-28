@@ -123,15 +123,15 @@ function _invitation_qr_normalise_phone(string $raw): string {
  * Pushes a submission onto the queue (or processes immediately in real-time mode).
  */
 function _invitation_qr_queue_or_process(WebformSubmissionInterface $submission): void {
-  $config    = \Drupal::config('invitation_qr.settings');
-  $targetWid = $config->get('webform_id');
-
-  if ($submission->getWebform()->id() !== $targetWid) {
-    return;
-  }
+  $config = \Drupal::config('invitation_qr.settings');
 
   /** @var \Drupal\invitation_qr\Service\InvitationQrService $svc */
   $svc = \Drupal::service('invitation_qr.qr_service');
+
+  // The invitation webform, or an event node's own registration webform.
+  if (!$svc->isManagedSubmission($submission)) {
+    return;
+  }
 
   if ($config->get('process_realtime')) {
     // Real-time mode — useful for dev/small lists only.

@@ -115,7 +115,7 @@ class TwilioWebhookController extends ControllerBase {
     }
 
     $data = $submission->getData();
-    $name = $data['name'] ?? '';
+    $name = \Drupal\invitation_qr\Service\InvitationQrService::guestName($data);
     $this->log("MATCHED: sid={$submission->id()} name=$name");
 
     // Log every inbound message (YES/NO taps and free text alike) to the full

@@ -66,7 +66,7 @@ class InvitationQrCommands extends DrushCommands {
     $data   = $submission->getData();
     $fid    = $data['stamped_card_fid'] ?? NULL;
     $phone  = $data['phone_number'] ?? '';
-    $name   = $data['name'] ?? '';
+    $name   = \Drupal\invitation_qr\Service\InvitationQrService::guestName($data);
 
     if (!$fid) {
       $this->logger()->error('Submission {sid} has no stamped card yet.', ['sid' => $sid]);
