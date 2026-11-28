@@ -57,6 +57,12 @@ class SubmissionsListController extends ControllerBase {
       $query->condition('title', '%' . $search . '%', 'LIKE');
     }
 
+    // 25 per page — guest counts below are only worked out for the events
+    // on the current page, so the list stays fast as events pile up.
+    $perPage    = 25;
+    $totalCount = (int) (clone $query)->count()->execute();
+    $query->pager($perPage);
+
     $nids  = $query->execute();
     $nodes = $nids ? $this->entityTypeManager()->getStorage('node')->loadMultiple($nids) : [];
 
@@ -87,10 +93,14 @@ class SubmissionsListController extends ControllerBase {
         if (!empty($d['access_card_sent'])) $accessSent++;
       }
 
-      // Show event type badge.
+      // Show event type badge; nodes without field_event_type (e.g. the
+      // event content type) show their content type name instead.
       $eventType = '';
       if ($node->hasField('field_event_type') && !$node->get('field_event_type')->isEmpty()) {
         $eventType = ucfirst(strtolower((string) ($node->get('field_event_type')->value ?? '')));
+      }
+      if ($eventType === '' && $node->type->entity) {
+        $eventType = (string) $node->type->entity->label();
       }
 
       $rows[] = [
@@ -127,6 +137,20 @@ class SubmissionsListController extends ControllerBase {
         '#attributes' => ['class' => ['iqr-events-table']],
       ],
     ];
+
+    $currentPage = \Drupal::service('pager.parameters')->findPage();
+    if ($totalCount > 0) {
+      $build['table']['inner']['#caption'] = $this->t('Showing @from–@to of @total events', [
+        '@from'  => $currentPage * $perPage + 1,
+        '@to'    => min(($currentPage + 1) * $perPage, $totalCount),
+        '@total' => $totalCount,
+      ]);
+    }
+    // Keeps ?search= on every page link.
+    $build['pager'] = ['#type' => 'pager'];
+
+    // Always fresh: new events and new guest counts show immediately.
+    $build['#cache']['max-age'] = 0;
 
     $build['#attached']['library'][] = 'invitation_qr/invitation-qr.admin';
     return $build;
