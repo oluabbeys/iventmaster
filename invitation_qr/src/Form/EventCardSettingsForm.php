@@ -57,6 +57,29 @@ class EventCardSettingsForm extends FormBase {
       '#description'   => $this->t('Cards are still stamped as usual and can be downloaded one by one or as a ZIP. All send buttons are hidden, auto-send is skipped, and any queued sends for this event are dropped. Leave unticked for the normal WhatsApp workflow.'),
     ];
 
+    // ── Registration webforms ───────────────────────────────────────────────
+    $primary = $this->qrService->webformIdForNode($node);
+    $form['webforms'] = ['#type' => 'details', '#title' => $this->t('Registration Webforms'), '#open' => !empty($s['extra_webforms'])];
+    $form['webforms']['primary'] = [
+      '#markup' => '<p>' . $this->t('Main webform: <strong>@w</strong> (from the event itself). Only <em>physical</em> participants (participation_type = physical, or blank) get QR codes; virtual ones are counted but excluded.', ['@w' => $primary]) . '</p>',
+    ];
+    $webformOptions = [];
+    foreach (\Drupal\webform\Entity\Webform::loadMultiple() as $wid => $wf) {
+      if ($wid !== $primary) {
+        $webformOptions[$wid] = $wf->label() . ' (' . $wid . ')';
+      }
+    }
+    asort($webformOptions);
+    $form['webforms']['extra_webforms'] = [
+      '#type'          => 'select',
+      '#multiple'      => TRUE,
+      '#size'          => 8,
+      '#title'         => $this->t('Also include ALL registrations from these webforms'),
+      '#options'       => $webformOptions,
+      '#default_value' => (array) $s['extra_webforms'],
+      '#description'   => $this->t('For events with extra physical forms, e.g. a second online form or a manual-upload form. Every submission of a selected webform counts as a guest of this event. Hold Ctrl/Cmd to select several. A webform can belong to only one event.'),
+    ];
+
     // ── Name on access card ─────────────────────────────────────────────────
     $form['name'] = ['#type' => 'details', '#title' => $this->t('Name on Access Card'), '#open' => TRUE];
     $form['name']['access_name_enabled'] = [
@@ -190,6 +213,19 @@ class EventCardSettingsForm extends FormBase {
   }
 
   public function validateForm(array &$form, FormStateInterface $form_state): void {
+    $nid = (int) $form_state->get('nid');
+    $map = $this->qrService->webformEventMap();
+    foreach (array_keys(array_filter((array) $form_state->getValue('extra_webforms'))) as $wid) {
+      $other = (int) ($map[$wid] ?? 0);
+      if ($other && $other !== $nid) {
+        $otherNode = \Drupal::entityTypeManager()->getStorage('node')->load($other);
+        $form_state->setErrorByName('extra_webforms', $this->t('Webform @w is already attached to "@e". Remove it there first.', [
+          '@w' => $wid,
+          '@e' => $otherNode ? $otherNode->label() : ('node ' . $other),
+        ]));
+      }
+    }
+
     foreach (['font_path', 'line2_font_path'] as $key) {
       $font = trim((string) $form_state->getValue($key));
       if ($font !== '' && !is_file($font)) {
@@ -231,6 +267,7 @@ class EventCardSettingsForm extends FormBase {
       'qr_margin'           => (int) $v['qr_margin'],
       'qr_offset_x'         => (int) $v['qr_offset_x'],
       'qr_offset_y'         => (int) $v['qr_offset_y'],
+      'extra_webforms'      => array_values(array_map('strval', array_keys(array_filter((array) ($v['extra_webforms'] ?? []))))),
       'max_width_pct'       => (int) $v['max_width_pct'],
       'color'               => (string) $v['color'],
       'shadow'              => (bool) $v['shadow'],
@@ -239,11 +276,15 @@ class EventCardSettingsForm extends FormBase {
       'offset_y'            => (int) $v['offset_y'],
     ];
     $this->qrService->saveEventSettings($nid, $settings);
+    $this->qrService->setExtraWebformsForNode($nid, $settings['extra_webforms']);
+    if ($settings['extra_webforms'] != (array) $before['extra_webforms']) {
+      $this->messenger()->addStatus($this->t('Registration webforms updated. Use "⚙ Process Unstamped Access Cards" on the Guest List to generate cards for the newly included registrants.'));
+    }
     $this->messenger()->addStatus($this->t('Event card settings saved.'));
 
     // Existing stamped access cards don't change by themselves — point the
     // admin at Re-stamp when anything that affects the card image changed.
-    $cardKeys = array_diff(array_keys($settings), ['download_only']);
+    $cardKeys = array_diff(array_keys($settings), ['download_only', 'extra_webforms']);
     $changed  = FALSE;
     foreach ($cardKeys as $k) {
       if ($before[$k] != $settings[$k]) { $changed = TRUE; break; }

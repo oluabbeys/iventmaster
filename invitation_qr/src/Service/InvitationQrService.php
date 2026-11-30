@@ -68,21 +68,9 @@ class InvitationQrService {
   }
 
   public function queueAllForNode(int $nodeId): int {
-    $node      = $this->entityTypeManager->getStorage('node')->load($nodeId);
-    $webformId = $node
-      ? $this->webformIdForNode($node)
-      : $this->configFactory->get('invitation_qr.settings')->get('webform_id');
-
-    $sids = $this->entityTypeManager->getStorage('webform_submission')
-      ->getQuery()
-      ->condition('webform_id', $webformId)
-      ->condition('entity_type', 'node')
-      ->condition('entity_id', $nodeId)
-      ->accessCheck(FALSE)
-      ->execute();
-
+    // Same guest set as the Guest List: own + extra webforms, physical only.
     $count = 0;
-    foreach ($sids as $sid) {
+    foreach (array_keys($this->getSubmissionsForNode($nodeId)) as $sid) {
       $this->queueSubmission((int) $sid);
       $count++;
     }
@@ -120,6 +108,12 @@ class InvitationQrService {
   public function processSubmission(WebformSubmissionInterface $submission): void {
     $config = $this->configFactory->get('invitation_qr.settings');
     $data   = $submission->getData();
+
+    // Virtual participants never get a QR code or access card.
+    if (!self::isPhysicalParticipant($data)) {
+      $this->logger->info('Submission @sid skipped — virtual participant.', ['@sid' => $submission->id()]);
+      return;
+    }
 
     // 1. Token.
     $token = !empty($data['guest_token'])
@@ -685,6 +679,9 @@ class InvitationQrService {
     if ($wid === $this->configFactory->get('invitation_qr.settings')->get('webform_id')) {
       return TRUE;
     }
+    if (isset($this->webformEventMap()[$wid])) {
+      return TRUE;
+    }
     $source = $submission->getSourceEntity();
     return $source
       && $source->getEntityTypeId() === 'node'
@@ -709,6 +706,53 @@ class InvitationQrService {
   public function eventVenueDisplay(object $node): string {
     $venue = $this->getNodeFieldValue($node, 'field_event_venue');
     return $venue !== '' ? $venue : $this->getNodeFieldValue($node, 'field_event_address');
+  }
+
+  // ── Participation (physical/virtual) and extra registration webforms ─────
+
+  /**
+   * Only physical participants get QR codes / access cards.
+   *
+   * Uses the webform element `participation_type` (options `physical` /
+   * `virtual`). Webforms without that element, and registrants who left
+   * it blank (e.g. manual uploads), are treated as physical.
+   */
+  public static function isPhysicalParticipant(array $data): bool {
+    $v = $data['participation_type'] ?? '';
+    if (is_array($v)) {
+      $v = (string) reset($v);
+    }
+    $v = strtolower(trim((string) $v));
+    return $v === '' || $v === 'physical';
+  }
+
+  const WEBFORM_EVENT_MAP = 'invitation_qr.webform_event_map';
+
+  /**
+   * Extra webforms attached to events in Event Card Settings, as
+   * [webform_id => nid]. All submissions of such a webform belong to that
+   * event, whether or not they were submitted "on" the event node (e.g.
+   * manual-upload webforms).
+   */
+  public function webformEventMap(): array {
+    $map = \Drupal::state()->get(self::WEBFORM_EVENT_MAP, []);
+    return is_array($map) ? $map : [];
+  }
+
+  /** Re-points this node's extra webforms in the map. */
+  public function setExtraWebformsForNode(int $nid, array $webformIds): void {
+    $map = array_filter($this->webformEventMap(), fn($n) => (int) $n !== $nid);
+    foreach ($webformIds as $wid) {
+      $map[(string) $wid] = $nid;
+    }
+    \Drupal::state()->set(self::WEBFORM_EVENT_MAP, $map);
+  }
+
+  /** Extra webform ids for a node (never including its primary webform). */
+  public function extraWebformsForNode(object $node): array {
+    $extra = (array) ($this->getEventSettings((int) $node->id())['extra_webforms'] ?? []);
+    $primary = $this->webformIdForNode($node);
+    return array_values(array_diff(array_filter(array_map('strval', $extra), 'strlen'), [$primary]));
   }
 
   // ── Per-event settings (download-only mode + access-card name) ────────────
@@ -764,6 +808,10 @@ class InvitationQrService {
       'qr_margin'           => 20,
       'qr_offset_x'         => 0,
       'qr_offset_y'         => 0,
+      // Extra registration webforms whose submissions all belong to this
+      // event (e.g. physical manual-upload forms). The event's own
+      // webform (field_webform1 / field_webform_id) is always included.
+      'extra_webforms'      => [],
     ];
   }
 
@@ -2685,13 +2733,24 @@ class InvitationQrService {
       ->execute()
       ->fetchField();
 
-    return $sid
-      ? $this->entityTypeManager->getStorage('webform_submission')->load($sid)
-      : NULL;
+    $sub = $sid ? $this->entityTypeManager->getStorage('webform_submission')->load($sid) : NULL;
+    // A virtual participant's token is not a valid physical pass.
+    return ($sub && self::isPhysicalParticipant($sub->getData())) ? $sub : NULL;
   }
 
   public function findParentNode(WebformSubmissionInterface $submission): ?object {
     $sourceEntity = $submission->getSourceEntity();
+    if ($sourceEntity && $sourceEntity->getEntityTypeId() === 'node'
+      && in_array($sourceEntity->bundle(), $this->managedNodeTypes(), TRUE)) {
+      return $sourceEntity;
+    }
+
+    // Extra webform attached to an event in Event Card Settings.
+    $mappedNid = $this->webformEventMap()[$submission->getWebform()->id()] ?? NULL;
+    if ($mappedNid && ($mapped = $this->entityTypeManager->getStorage('node')->load((int) $mappedNid))) {
+      return $mapped;
+    }
+
     if ($sourceEntity && $sourceEntity->getEntityTypeId() === 'node') {
       return $sourceEntity;
     }
@@ -2710,24 +2769,45 @@ class InvitationQrService {
       : NULL;
   }
 
-  public function getSubmissionsForNode(int $nodeId): array {
+  /**
+   * The node's guests: submissions to its own webform made on this node,
+   * plus every submission of any extra webform attached to it.
+   *
+   * Virtual participants are left out unless $includeVirtual is TRUE.
+   */
+  public function getSubmissionsForNode(int $nodeId, bool $includeVirtual = FALSE): array {
     $node      = $this->entityTypeManager->getStorage('node')->load($nodeId);
     $webformId = $node
       ? $this->webformIdForNode($node)
       : $this->configFactory->get('invitation_qr.settings')->get('webform_id');
+    $extra     = $node ? $this->extraWebformsForNode($node) : [];
 
-    $sids = $this->entityTypeManager->getStorage('webform_submission')
-      ->getQuery()
+    $query = $this->entityTypeManager->getStorage('webform_submission')->getQuery()
+      ->sort('created', 'ASC')
+      ->accessCheck(FALSE);
+    $own = $query->andConditionGroup()
       ->condition('webform_id', $webformId)
       ->condition('entity_type', 'node')
-      ->condition('entity_id', $nodeId)
-      ->sort('created', 'ASC')
-      ->accessCheck(FALSE)
-      ->execute();
+      ->condition('entity_id', $nodeId);
+    if ($extra) {
+      $query->condition($query->orConditionGroup()->condition($own)->condition('webform_id', $extra, 'IN'));
+    }
+    else {
+      $query->condition($own);
+    }
+    $sids = $query->execute();
 
-    return $sids
-      ? $this->entityTypeManager->getStorage('webform_submission')->loadMultiple($sids)
-      : [];
+    $subs = $sids ? $this->entityTypeManager->getStorage('webform_submission')->loadMultiple($sids) : [];
+    if ($includeVirtual) {
+      return $subs;
+    }
+    return array_filter($subs, fn($s) => self::isPhysicalParticipant($s->getData()));
+  }
+
+  /** Number of virtual participants on a node (shown, never processed). */
+  public function countVirtualForNode(int $nodeId): int {
+    $all = $this->getSubmissionsForNode($nodeId, TRUE);
+    return count(array_filter($all, fn($s) => !self::isPhysicalParticipant($s->getData())));
   }
 
 }

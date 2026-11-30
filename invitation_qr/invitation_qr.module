@@ -27,14 +27,20 @@ function invitation_qr_webform_submission_insert(WebformSubmissionInterface $sub
 /**
  * Implements hook_webform_submission_update().
  *
- * Re-queues if phone number changed (token must be regenerated).
+ * Re-queues if phone number changed (token must be regenerated) or the
+ * registrant changed from virtual to physical participation.
  */
 function invitation_qr_webform_submission_update(WebformSubmissionInterface $submission): void {
   $original = $submission->original ?? NULL;
   if ($original) {
     $oldPhone = $original->getElementData('phone_number') ?? '';
     $newPhone = $submission->getElementData('phone_number') ?? '';
-    if ($oldPhone === $newPhone) {
+    // Also re-queue when a registrant is switched to physical participation
+    // (virtual -> physical), so they get their QR/access card.
+    $svc         = \Drupal::service('invitation_qr.qr_service');
+    $wasPhysical = $svc::isPhysicalParticipant($original->getData());
+    $isPhysical  = $svc::isPhysicalParticipant($submission->getData());
+    if ($oldPhone === $newPhone && !(!$wasPhysical && $isPhysical)) {
       return;
     }
   }
@@ -130,6 +136,11 @@ function _invitation_qr_queue_or_process(WebformSubmissionInterface $submission)
 
   // The invitation webform, or an event node's own registration webform.
   if (!$svc->isManagedSubmission($submission)) {
+    return;
+  }
+
+  // Virtual participants never get a QR code or access card.
+  if (!$svc::isPhysicalParticipant($submission->getData())) {
     return;
   }
 

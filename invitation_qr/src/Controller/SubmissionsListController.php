@@ -577,6 +577,10 @@ class SubmissionsListController extends ControllerBase {
       'accessUnsent'  => $downloadOnly ? [] : $this->statChip($this->t('Access Unsent'), $accessUnsent, 'purple'),
       'checkedIn'     => $this->statChip($this->t('Checked In'),          $checkedIn,    'teal'),
       'notCheckedIn'  => $this->statChip($this->t('Not Checked In'),      $total - $checkedIn, 'orange'),
+      // Virtual participants are never stamped/listed — just counted.
+      'virtual'       => ($virtualCount = $this->qrService->countVirtualForNode((int) $node->id())) > 0
+        ? $this->statChip($this->t('Virtual (excluded)'), $virtualCount, 'gray')
+        : [],
     ];
 
     // Top action toolbar.
